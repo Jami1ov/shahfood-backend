@@ -32,6 +32,12 @@ const initBot = (app) => {
   }
 
   const bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, { polling: !process.env.RENDER_EXTERNAL_URL });
+  const webApp = { url: 'https://jami1ov.github.io/shahfood-frontend/?mini=1' };
+  if (process.env.RENDER_EXTERNAL_URL) {
+    bot.setChatMenuButton({
+      menu_button: JSON.stringify({ type: 'web_app', text: 'Menyu', web_app: webApp })
+    }).catch(()=>console.error('Telegram menu setup failed'));
+  }
   console.log('🤖 Telegram bot ishga tushdi');
 
   // Auth route'lari kodni Telegram orqali yuborishi uchun botni app'ga ulaymiz
@@ -46,6 +52,7 @@ const initBot = (app) => {
     bot.sendMessage(chatId, text, {
       reply_markup: {
         keyboard: [
+          [{ text: 'Menyuni ochish', web_app: webApp }],
           [{ text: '🍽️ Restoranlar' }, { text: '📦 Buyurtmalarim' }],
           [{ text: '📍 Manzilim', request_location: true }, { text: '👤 Profil' }]
         ],

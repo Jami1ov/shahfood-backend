@@ -5,6 +5,19 @@ const supabase = require('../config/supabase');
 const { sendSMS } = require('../config/sms');
 
 const BOT_USERNAME = process.env.BOT_USERNAME || 'dasturxon_app_bot';
+const telegramIdentity = require('../telegram_identity');
+
+router.post('/telegram', async (req,res) => {
+  const id = telegramIdentity(req.body?.initData, process.env.TELEGRAM_BOT_TOKEN);
+  if (!id) return res.sendStatus(401);
+  const {data:user,error} = await supabase.from('users').select('id,phone')
+    .eq('telegram_id',id).maybeSingle();
+  if (error) return res.sendStatus(503);
+  if (!user?.phone || user.phone.startsWith('tg_')) return res.sendStatus(409);
+  res.set('Cache-Control','no-store').json({
+    token: jwt.sign({userId:user.id},process.env.JWT_SECRET,{expiresIn:'2h'})
+  });
+});
 
 const genToken = (userId) =>
   jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: '30d' });
