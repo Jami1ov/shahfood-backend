@@ -5,6 +5,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 
 const db = {
+  reviews:[],
   users: ['customer','courier','courier','restaurant_owner','restaurant_owner'].map((role,i) =>
     ({id:i+1,telegram_id:i+1,role,is_available:true})),
   restaurants: [{id:7,owner_telegram_id:4},{id:8,owner_telegram_id:5}],
@@ -19,6 +20,13 @@ function from(table) {
     return db[table].filter(row=>filters.every(f=>f(row))).map(row=>({...Object.assign(row,changes)}));
   }
   return {
+    insert(value){
+      const id=db[table].length+100;
+      db[table].push({id,...value,...(table==="orders"?{courier_telegram_id:null,courier_on_route_at:null,users:{telegram_id:1}}:{})});
+      return this.eq("id",id);
+    },
+    limit(){return this},
+    not(key,op,value){filters.push(row=>row[key]!==value);return this},
     select(){return this},
     update(fields){changes=fields;return this},
     eq(key,value){filters.push(row=>String(row[key])===String(value));return this},
@@ -31,12 +39,14 @@ function from(table) {
 class FakeBot extends EventEmitter {
   answers = [];
   onText(pattern,handler){this.start=handler}
-  async sendMessage(){}
+  messages=[];
+  async sendLocation(){}
+  async sendMessage(id,text){return {message_id:this.messages.push({id,text})}}
   async editMessageReplyMarkup(){}
   async editMessageText(){}
-  answerCallbackQuery(id,{text}){this.answers.push(text)}
+  answerCallbackQuery(id,{text}={}){this.answers.push(text)}
 }
-require.cache[require.resolve('../config/supabase')] = {exports:{from}};
+require.cache[require.resolve('../config/supabase')] = {exports:{from,rpc:()=>0}};
 require.cache[require.resolve('node-telegram-bot-api')] = {exports:FakeBot};
 process.env.JWT_SECRET='local-only-test';
 process.env.KURYER_BOT_TOKEN='test';
@@ -88,4 +98,45 @@ test('courier permissions, availability and simultaneous pickup',async ()=>{
   await Promise.all([claim(2),claim(3)]);
   assert.equal(bot.answers.filter(x=>x.includes('Sizga biriktirildi')).length,1);
   assert.ok([2,3].includes(db.orders[0].courier_telegram_id));
+});
+
+test('order, kitchen, dispatch, location, customer code and review',async t=>{
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await new Promise(resolve=>server.once('listening',resolve));
+  const bot=app.get('kuryerBot') || (require('../kuryer_bot').initKuryerBot(app),app.get('kuryerBot'));
+  const customer=new FakeBot();
+  app.set('bot',customer);
+  const chat={id:2,type:'private'};
+  await bot.start({chat});
+  async function request(userId,path,body,status=200){
+    const response=await fetch('http://127.0.0.1:'+server.address().port+'/orders/'+path,{
+      method:path.endsWith('stage')?'PATCH':'POST',
+      headers:{Authorization:'Bearer '+jwt.sign({userId},process.env.JWT_SECRET),'Content-Type':'application/json'},
+      body:JSON.stringify(body)
+    });
+    const data=await response.json();
+    assert.equal(response.status,status,JSON.stringify(data));
+    return data;
+  }
+  const {id}=await request(1,'',{restaurant_id:7,items:[{qty:1,name:'Manti',price:22000}],
+    subtotal:22000,total:29000,delivery_fee:7000,address:'Test',lat:39,lon:67});
+  const row=db.orders.find(x=>x.id===id);
+  row.restaurants=db.restaurants[0];
+  for(const stage of [1,2]) await request(4,id+'/stage',{stage});
+  assert.ok(bot.messages.some(m=>m.id===2 && m.text.includes('Yangi buyurtma')));
+  assert.ok(customer.messages.some(m=>m.id===1 && m.text.includes(row.delivery_code)));
+  for(const action of ['take','route','deliver']) await bot.listeners('callback_query')[0]({
+    from:{id:2},message:{chat},data:action+'_'+id
+  });
+  const send=body=>bot.listeners('message')[0]({chat,...body});
+  await send({location:{latitude:39,longitude:67}});
+  await send({text:'0000'});
+  assert.equal(row.stage,2);
+  await send({text:row.delivery_code});
+  assert.equal(row.stage,3);
+  await request(1,id+'/review',{restaurant_rating:5,courier_rating:4});
+  await request(1,id+'/review',{restaurant_rating:5},409);
+  assert.equal(db.reviews.length,1);
+  assert.equal(db.restaurants[0].rating,5);
 });
