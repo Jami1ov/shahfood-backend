@@ -79,6 +79,18 @@ app.get('/health', (req, res) => res.json({
 }));
 
 // 404
+const { initBot } = require('./bot');
+initBot(app);
+
+const { initKuryerBot } = require('./kuryer_bot');
+initKuryerBot(app);
+
+if (process.env.RENDER_EXTERNAL_URL) {
+  const register = require('./telegram_webhook');
+  register(app, 'customer', app.get('bot'), process.env.TELEGRAM_BOT_TOKEN);
+  register(app, 'courier', app.get('kuryerBot'), process.env.KURYER_BOT_TOKEN);
+}
+
 app.use((req, res) => res.status(404).json({ error: 'Yo\'l topilmadi' }));
 
 // Global xato ushlagich
@@ -88,12 +100,6 @@ app.use((err, req, res, next) => {
 });
 
 // ── Telegram bot ────────────────────────────────
-const { initBot } = require('./bot');
-initBot(app);
-
-const { initKuryerBot } = require('./kuryer_bot');
-initKuryerBot(app);
-
 // ── Start ───────────────────────────────────────
 app.listen(PORT, () => {
   console.log(`

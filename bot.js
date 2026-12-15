@@ -31,7 +31,7 @@ const initBot = (app) => {
     return;
   }
 
-  const bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, { polling: true });
+  const bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN, { polling: !process.env.RENDER_EXTERNAL_URL });
   console.log('🤖 Telegram bot ishga tushdi');
 
   // Auth route'lari kodni Telegram orqali yuborishi uchun botni app'ga ulaymiz

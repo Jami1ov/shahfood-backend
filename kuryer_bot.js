@@ -27,7 +27,7 @@ const initKuryerBot = (app) => {
     return;
   }
 
-  const bot = new TelegramBot(process.env.KURYER_BOT_TOKEN, { polling: true });
+  const bot = new TelegramBot(process.env.KURYER_BOT_TOKEN, { polling: !process.env.RENDER_EXTERNAL_URL });
   console.log('🛵 Kuryer bot ishga tushdi');
 
   // App'ga ulashamiz — boshqa joydan kuryerlarga xabar yuborish uchun
