@@ -18,7 +18,7 @@ const canEditRestaurant = async (user, restaurantId) => {
   if (user.role !== 'restaurant_owner') return false;
   const { data: r } = await supabase.from('restaurants')
     .select('owner_telegram_id').eq('id', restaurantId).single();
-  return !!r && Number(r.owner_telegram_id) === Number(user.telegram_id);
+  return !!user.telegram_id && !!r && Number(r.owner_telegram_id) === Number(user.telegram_id);
 };
 
 // Base64 rasmni Supabase Storage'ga yuklash, public URL qaytarish
@@ -69,6 +69,7 @@ router.get('/', async (req, res) => {
   else if (sort === 'rating') result.sort((a, b) => b.rating - a.rating);
   else if (sort === 'fee') result.sort((a, b) => a.delivery_fee - b.delivery_fee);
 
+  result.forEach(row => delete row.owner_telegram_id);
   res.json(result);
 });
 
@@ -77,6 +78,7 @@ router.get('/:id', async (req, res) => {
   const { data, error } = await supabase
     .from('restaurants').select('*').eq('id', req.params.id).single();
   if (error) return res.status(404).json({ error: 'Topilmadi' });
+  delete data.owner_telegram_id;
   res.json(data);
 });
 
@@ -228,7 +230,7 @@ router.delete('/menu/categories/:catId', auth, async (req, res) => {
     return res.status(403).json({ error: 'Ruxsat yo\'q' });
 
   // Avval shu kategoriyadagi taomlarni o'chiramiz
-  await supabase.from('menu_items').delete().eq('category_id', req.params.catId);
+  await supabase.from('menu_items').delete().eq('restaurant_id', cat.restaurant_id).eq('category_id', req.params.catId);
   const { error } = await supabase.from('menu_categories').delete().eq('id', req.params.catId);
   if (error) return res.status(400).json({ error: error.message });
   res.json({ ok: true });
@@ -239,6 +241,9 @@ router.post('/:id/menu/items', auth, async (req, res) => {
   if (!(await canEditRestaurant(req.user, req.params.id)))
     return res.status(403).json({ error: 'Ruxsat yo\'q' });
 
+  const {data: category} = await supabase.from('menu_categories').select('id')
+    .eq('restaurant_id', req.params.id).eq('id', req.body.category_id).maybeSingle();
+  if (!category) return res.status(400).json({error:'Bo‘lim topilmadi'});
   const { category_id, name, description, price, image_base64, image_url, gallery, gallery_images } = req.body;
   if (!name?.trim() || !price || !category_id)
     return res.status(400).json({ error: 'Nom, narx va kategoriya kerak' });
@@ -282,7 +287,12 @@ router.patch('/menu/items/:itemId', auth, async (req, res) => {
   if (req.body.name != null) updates.name = String(req.body.name).trim();
   if (req.body.description !== undefined) updates.description = req.body.description?.trim() || null;
   if (req.body.price != null) updates.price = +req.body.price;
-  if (req.body.category_id != null) updates.category_id = +req.body.category_id;
+  if (req.body.category_id != null) {
+    const {data: category} = await supabase.from('menu_categories').select('id')
+      .eq('restaurant_id', item.restaurant_id).eq('id', req.body.category_id).maybeSingle();
+    if (!category) return res.status(400).json({error:'Bo‘lim topilmadi'});
+    updates.category_id = category.id;
+  }
   if (req.body.is_available != null) updates.is_available = !!req.body.is_available;
   if (req.body.image_url !== undefined) updates.image_url = req.body.image_url;
   if (Array.isArray(req.body.gallery_images)) updates.gallery_images = req.body.gallery_images;

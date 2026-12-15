@@ -2,7 +2,7 @@ const router = require('express').Router();
 const supabase = require('../config/supabase');
 const { auth, adminOnly } = require('../middleware/auth');
 
-const STAGE_LABELS = ['Qabul qilindi', 'Tayyorlanmoqda', 'Kuryer yo\'lda', 'Yetkazildi'];
+const STAGE_LABELS = ['Qabul qilindi', 'Tayyorlanmoqda', 'Tayyor, kuryer kutilmoqda', 'Yetkazildi'];
 
 // Telegram bot xabarnoma (agar bot ulangan bo'lsa)
 const notifyTelegram = async (chatId, message) => {
@@ -83,16 +83,17 @@ router.post('/', auth, async (req, res) => {
 router.get('/', auth, async (req, res) => {
   const { data, error } = await supabase
     .from('orders')
-    .select('*, restaurants(name, emoji, bg_gradient)')
+    .select('*, restaurants(name, emoji, bg_gradient), reviews(restaurant_rating)')
     .eq('user_id', req.user.id)
     .order('created_at', { ascending: false });
   if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
+  res.json(data.map(({reviews,...order}) => {
+    const review = Array.isArray(reviews) ? reviews[0] : reviews;
+    return {...order, reviewed: !!review, rating: review?.restaurant_rating};
+  }));
 });
 
 // GET /api/orders/:id
-// Muhim: faqat raqamli id qabul qilamiz. Aks holda /restaurant/mine va
-// /admin/all kabi maxsus yo'llar adashib shu route'ga tushib qoladi.
 router.get('/:id(\\d+)', auth, async (req, res) => {
   const { data, error } = await supabase
     .from('orders')
@@ -106,32 +107,26 @@ router.get('/:id(\\d+)', auth, async (req, res) => {
 
 // PATCH /api/orders/:id/stage — holat yangilash (admin/courier/restaurant_owner)
 router.patch('/:id(\\d+)/stage', auth, async (req, res) => {
-  if (!['admin', 'courier', 'restaurant_owner'].includes(req.user.role))
-    return res.status(403).json({ error: 'Ruxsat yo\'q' });
+  const stage = req.body.stage;
+  if (!['admin', 'restaurant_owner'].includes(req.user.role))
+    return res.status(403).json({error: 'Ruxsat yo‘q'});
+  if (![1, 2].includes(stage))
+    return res.status(400).json({error: 'Yetkazishni kuryer botda tasdiqlaydi'});
+  const {data: current, error: lookupError} = await supabase.from('orders')
+    .select('restaurant_id, restaurants(owner_telegram_id)').eq('id', req.params.id).maybeSingle();
+  if (lookupError) return res.status(500).json({error: 'Buyurtma o‘qilmadi'});
+  if (!current) return res.status(404).json({error: 'Topilmadi'});
+  if (req.user.role !== 'admin' && (!req.user.telegram_id ||
+      String(current.restaurants?.owner_telegram_id) !== String(req.user.telegram_id)))
+    return res.status(403).json({error: 'Ruxsat yo‘q'});
 
-  const newStage = req.body.stage;
-  if (newStage < 0 || newStage > 3)
-    return res.status(400).json({ error: 'Noto\'g\'ri holat' });
-
-  // Restoran egasi faqat o'z restorani buyurtmalarini va faqat 0→1 qadamini o'zgartira oladi
-  if (req.user.role === 'restaurant_owner') {
-    const { data: ord } = await supabase
-      .from('orders').select('restaurant_id, stage').eq('id', req.params.id).single();
-    if (!ord) return res.status(404).json({ error: 'Buyurtma topilmadi' });
-    const { data: resto } = await supabase
-      .from('restaurants').select('owner_telegram_id').eq('id', ord.restaurant_id).single();
-    if (!resto || resto.owner_telegram_id !== req.user.telegram_id)
-      return res.status(403).json({ error: 'Bu buyurtma sizning restoraningizniki emas' });
-    if (newStage > 2) return res.status(403).json({ error: 'Bu qadamni faqat kuryer yoki admin qila oladi' });
-  }
-
-  const { data: order, error } = await supabase
-    .from('orders')
-    .update({ stage: newStage, status: STAGE_LABELS[newStage], updated_at: new Date() })
-    .eq('id', req.params.id)
-    .select('*, users(name, telegram_id), restaurants(name, emoji)').single();
-
-  if (error) return res.status(500).json({ error: error.message });
+  const newStage = stage;
+  const {data: order, error} = await supabase.from('orders')
+    .update({stage, status: STAGE_LABELS[stage], updated_at: new Date()})
+    .eq('id', req.params.id).eq('restaurant_id', current.restaurant_id).eq('stage', stage - 1)
+    .select('*, users!user_id(name, telegram_id), restaurants(name, emoji)').maybeSingle();
+  if (error) return res.status(500).json({error: 'Holat saqlanmadi'});
+  if (!order) return res.status(409).json({error: 'Buyurtma holati o‘zgargan'});
 
   // Mijozga Telegram xabari
   const stageEmojis = ['✅', '👨‍🍳', '🛵', '🎉'];
@@ -157,7 +152,16 @@ router.patch('/:id(\\d+)/stage', auth, async (req, res) => {
     }
   }
 
-  res.json(order);
+  res.json({id: order.id, stage, status: order.status});
+});
+
+router.get('/courier/mine', auth, async (req, res) => {
+  if (req.user.role !== 'courier' || !req.user.telegram_id) return res.sendStatus(403);
+  const {data, error} = await supabase.from('orders')
+    .select('id, restaurant_id, stage, status, items, address, total, created_at, restaurants(name,phone,emoji)')
+    .eq('courier_telegram_id', req.user.telegram_id).eq('stage', 2);
+  if (error) return res.sendStatus(500);
+  res.json({orders: data, restaurants: []});
 });
 
 // GET /api/orders/restaurant/mine — restoran egasi yoki kuzatuvchi admin
@@ -169,25 +173,29 @@ router.get('/restaurant/mine', auth, async (req, res) => {
   // Restoran egasi uchun: faqat unga biriktirilgan
   let restoQuery = supabase.from('restaurants').select('id, name, emoji');
   if (req.user.role === 'restaurant_owner') {
+    if (!req.user.telegram_id) return res.sendStatus(403);
     restoQuery = restoQuery.eq('owner_telegram_id', req.user.telegram_id);
   } else {
     restoQuery = restoQuery.order('id');
   }
-  const { data: myRestos } = await restoQuery;
+  const { data: myRestos, error: restaurantError } = await restoQuery;
+  if (restaurantError) return res.sendStatus(500);
 
   if (!myRestos?.length) return res.json({ restaurants: [], orders: [], viewer: req.user.role });
 
   // Filter — agar admin restoran tanlasa, query parametrlari orqali
   const requestedId = req.query.restaurant_id ? Number(req.query.restaurant_id) : null;
+  if (requestedId !== null && !myRestos.some(r => r.id === requestedId)) return res.sendStatus(403);
   const restoIds = requestedId ? [requestedId] : myRestos.map(r => r.id);
 
-  const { data: orders } = await supabase
+  const { data: orders, error: ordersError } = await supabase
     .from('orders')
-    .select('*, users(name, phone)')
+    .select('id, restaurant_id, stage, status, items, address, total, created_at, restaurants(name,emoji)')
     .in('restaurant_id', restoIds)
     .order('created_at', { ascending: false })
     .limit(100);
 
+  if (ordersError) return res.sendStatus(500);
   res.json({
     restaurants: myRestos,
     orders: orders || [],
@@ -207,6 +215,13 @@ router.post('/:id(\\d+)/review', auth, async (req, res) => {
   if (order.stage !== 3)
     return res.status(400).json({ error: 'Faqat yetkazilgan buyurtmani baholash mumkin' });
 
+  const valid = value => Number.isInteger(value) && value >= 1 && value <= 5;
+  if (!valid(restaurant_rating) || (courier_rating != null && !valid(courier_rating)))
+    return res.status(400).json({error: 'Bahoni tekshiring'});
+  const {data: existing,error: lookupError} = await supabase.from('reviews')
+    .select('id').eq('order_id',order.id).limit(1);
+  if (lookupError) return res.sendStatus(500);
+  if (existing.length) return res.status(409).json({error:'Avval baholangan'});
   const { data: review, error } = await supabase
     .from('reviews')
     .insert({
@@ -224,6 +239,7 @@ router.post('/:id(\\d+)/review', auth, async (req, res) => {
     .select('restaurant_rating')
     .eq('restaurant_id', order.restaurant_id);
 
+  if (!allReviews?.length) return res.json(review);
   const avg = allReviews.reduce((s, r) => s + r.restaurant_rating, 0) / allReviews.length;
   await supabase.from('restaurants').update({
     rating: +avg.toFixed(1),
@@ -240,7 +256,7 @@ router.get('/admin/all', auth, adminOnly, async (req, res) => {
   const { stage, restaurant_id } = req.query;
   let query = supabase
     .from('orders')
-    .select('*, users(name, phone), restaurants(name)')
+    .select('*, users!user_id(name, phone), restaurants(name)')
     .order('created_at', { ascending: false })
     .limit(100);
   if (stage !== undefined) query = query.eq('stage', +stage);

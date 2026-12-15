@@ -38,13 +38,13 @@ app.get('/api/telegram/status', (req, res) => res.json({
 }));
 
 app.get('/api/couriers', require('./middleware/auth').auth, async (req, res) => {
-  if (!['admin', 'restaurant_owner'].includes(req.user.role)) {
+  if (req.user.role !== 'admin') {
     return res.status(403).json({ error: 'Ruxsat yo\'q' });
   }
   const supabase = require('./config/supabase');
   const { data, error } = await supabase
     .from('users')
-    .select('id, name, phone, telegram_id, is_available, courier_lat, courier_lon')
+    .select('id, name, is_available')
     .eq('role', 'courier')
     .order('name');
   if (error) return res.status(500).json({ error: error.message });

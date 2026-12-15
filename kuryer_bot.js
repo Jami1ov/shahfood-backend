@@ -8,7 +8,6 @@ const supabase = require('./config/supabase');
 const STAGES = ['Qabul qilindi', 'Tayyorlanmoqda', 'Kuryer yo\'lda', 'Yetkazildi'];
 
 const fmt = n => (n || 0).toLocaleString('uz-UZ') + " so'm";
-const normPhone = p => { const d = String(p || '').replace(/\D/g, ''); return d.startsWith('998') ? d : (d.length === 9 ? '998' + d : d); };
 
 // Ikki nuqta orasidagi masofa (metr)
 const distanceM = (lat1, lon1, lat2, lon2) => {
@@ -56,74 +55,39 @@ const initKuryerBot = (app) => {
 
   // ── /start ──
   bot.onText(/\/start/, async (msg) => {
+    if (msg.chat.type !== 'private') return;
     const chatId = msg.chat.id;
-    const sess = getSession(chatId);
-
     const { data: user } = await supabase.from('users')
       .select('*').eq('telegram_id', chatId).single();
 
-    if (user && user.phone && !String(user.phone).startsWith('tg_')) {
-      // Ro'yxatdan o'tgan, lekin kuryer roli yo'q bo'lsa — qo'shamiz
-      if (user.role !== 'courier' && user.role !== 'admin') {
-        await supabase.from('users').update({ role: 'courier' }).eq('id', user.id);
-        bot.sendMessage(chatId, '✅ Siz endi kuryer sifatida ro\'yxatdan o\'tdingiz!');
-      }
-      sess.userId = user.id;
-      sess.userName = user.name;
-      sess.role = user.role === 'admin' ? 'admin' : 'courier';
-      mainMenu(chatId, `Salom, ${user.name || 'kuryer'}! 🛵\nDasturxon — kuryer kabineti`, user.is_available);
-      return;
+    delete sessions[chatId];
+    if (!user || user.role !== 'courier') {
+      return bot.sendMessage(chatId, 'Dasturxon botida ro‘yxatdan o‘ting va admindan kuryer ruxsatini oling.');
     }
-
-    sess.step = 'await_contact';
-    bot.sendMessage(chatId,
-      '🛵 Salom! Dasturxon kuryer botiga xush kelibsiz.\n\nIshlay boshlash uchun telefon raqamingizni ulashing 👇',
-      {
-        reply_markup: {
-          keyboard: [[{ text: '📱 Raqamni ulashish', request_contact: true }]],
-          resize_keyboard: true,
-          one_time_keyboard: true
-        }
-      }
-    );
+    const verified = getSession(chatId);
+    verified.userId = user.id;
+    verified.role = user.role;
+    mainMenu(chatId, 'Dasturxon kuryer kabineti', user.is_available);
   });
 
-  // ── Asosiy xabar ishlovchisi ──
+  async function verifiedCourier(chatId, sess) {
+    if (!sess.userId) return false;
+    const {data} = await supabase.from('users').select('role')
+      .eq('id', sess.userId).eq('telegram_id', chatId).maybeSingle();
+    return data?.role === 'courier';
+  }
+
   bot.on('message', async (msg) => {
+    if (msg.chat.type !== 'private' || msg.text?.startsWith('/start')) return;
     const chatId = msg.chat.id;
     const sess = getSession(chatId);
     const text = msg.text;
-
-    // Kontakt — ro'yxatdan o'tish
-    if (msg.contact) {
-      const phone = normPhone(msg.contact.phone_number);
-      const name = msg.from.first_name || 'Kuryer';
-      let user;
-
-      const { data: byPhone } = await supabase.from('users').select('*').eq('phone', phone).single();
-      if (byPhone) {
-        await supabase.from('users').update({ telegram_id: chatId, role: byPhone.role === 'admin' ? 'admin' : 'courier' }).eq('id', byPhone.id);
-        user = byPhone;
-      } else {
-        const { data: nu } = await supabase.from('users')
-          .insert({ phone, name, role: 'courier', telegram_id: chatId, is_verified: true })
-          .select().single();
-        user = nu;
-      }
-
-      sess.userId = user?.id;
-      sess.userName = name;
-      sess.role = user?.role === 'admin' ? 'admin' : 'courier';
-      sess.step = 'main';
-
-      const adminNote = sess.role === 'admin' ? '\n\n🔍 Siz super-admin sifatida kuzatuvchi rejimda kirdingiz.' : '';
-
-      bot.sendMessage(chatId,
-        `✅ Xush kelibsiz, ${name}!${adminNote}\n\nIshlay boshlash uchun "🟢 Bo'shman" tugmasini bosing.`,
-        { reply_markup: { remove_keyboard: true } }
-      );
-      setTimeout(() => mainMenu(chatId, 'Asosiy menyu 👇', false), 500);
-      return;
+    if (!await verifiedCourier(chatId, sess)) return bot.sendMessage(chatId, 'Kuryer ruxsati kerak. /start');
+    if (text === '❌ Bekor qilish') {
+      delete sess.confirmingOrderId;
+      delete sess.awaitingCodeForOrder;
+      const {data} = await supabase.from('users').select('is_available').eq('id', sess.userId).single();
+      return mainMenu(chatId, 'Tasdiqlash bekor qilindi', data?.is_available);
     }
 
     // Joriy joylashuv yuborildi
@@ -148,7 +112,7 @@ const initKuryerBot = (app) => {
 
     // Bo'shman/Bandman almashtirish
     if (text.startsWith('🟢 Bo\'shman') || text.startsWith('🔴 Bandman')) {
-      const newAvail = text.startsWith('🟢');
+      const newAvail = text.startsWith('🔴');
       await supabase.from('users').update({ is_available: newAvail }).eq('id', sess.userId);
       mainMenu(chatId,
         newAvail
@@ -163,7 +127,7 @@ const initKuryerBot = (app) => {
     if (text === '📦 Faol buyurtmalarim') {
       const { data: orders } = await supabase
         .from('orders')
-        .select('*, restaurants(name, emoji)')
+        .select('*, restaurants(name, emoji, phone), users!user_id(name,phone)')
         .eq('courier_telegram_id', chatId)
         .lt('stage', 3)
         .order('created_at', { ascending: false });
@@ -235,7 +199,7 @@ const initKuryerBot = (app) => {
   bot.on('callback_query', async (q) => {
     const chatId = q.message.chat.id;
     const sess = getSession(chatId);
-    if (!sess.userId) {
+    if (chatId !== q.from.id || !await verifiedCourier(chatId, sess)) {
       bot.answerCallbackQuery(q.id, { text: 'Avval /start bosing' });
       return;
     }
@@ -291,6 +255,7 @@ const initKuryerBot = (app) => {
     await bot.sendMessage(chatId,
       `<b>${restEmoji} ${restName} — №${o.id}</b>\n` +
       `<i>${stageLabel}</i>\n\n` +
+      (o.restaurants?.phone ? 'Restoran: ' + o.restaurants.phone + '\n' : '') +
       `${itemsList}\n\n` +
       `💰 Jami: ${fmt(o.total)}\n` +
       `📍 Manzil: ${o.address}\n` +
@@ -316,7 +281,7 @@ const initKuryerBot = (app) => {
     }
 
     const { data: order } = await supabase
-      .from('orders').select('*, restaurants(name, emoji), users(name, phone, telegram_id)')
+      .from('orders').select('*, restaurants(name, emoji, phone), users!user_id(name, phone, telegram_id)')
       .eq('id', orderId).single();
 
     if (!order) {
@@ -338,11 +303,14 @@ const initKuryerBot = (app) => {
       return;
     }
 
-    // Buyurtmani biriktirish
-    await supabase.from('orders').update({
-      courier_telegram_id: chatId,
+    const {data: available} = await supabase.from('users').select('id')
+      .eq('id',sess.userId).eq('is_available',true).maybeSingle();
+    if (!available) return bot.answerCallbackQuery(q.id, {text: 'Avval bo‘sh holatga o‘ting'});
+    const {data: claimed, error} = await supabase.from('orders').update({
+      courier_telegram_id: chatId, status: 'Kuryer biriktirildi',
       courier_picked_at: new Date().toISOString()
-    }).eq('id', orderId);
+    }).eq('id', orderId).eq('stage', 2).is('courier_telegram_id', null).select('id').maybeSingle();
+    if (!claimed) return bot.answerCallbackQuery(q.id, {text: error ? 'Saqlanmadi' : 'Boshqa kuryer oldi'});
 
     bot.answerCallbackQuery(q.id, { text: '✅ Sizga biriktirildi!' });
 
@@ -396,17 +364,19 @@ const initKuryerBot = (app) => {
       return;
     }
     const { data: order } = await supabase
-      .from('orders').select('*, restaurants(name, emoji), users(telegram_id, name, phone)')
+      .from('orders').select('*, restaurants(name, emoji), users!user_id(telegram_id, name, phone)')
       .eq('id', orderId).single();
 
-    if (!order || order.courier_telegram_id !== chatId) {
+    if (!order || order.stage !== 2 || String(order.courier_telegram_id) !== String(chatId)) {
       bot.answerCallbackQuery(q.id, { text: 'Bu sizning buyurtmangiz emas' });
       return;
     }
 
-    await supabase.from('orders').update({
+    const {data: routed} = await supabase.from('orders').update({
+      status: "Kuryer yo'lda",
       courier_on_route_at: new Date().toISOString()
-    }).eq('id', orderId);
+    }).eq('id', orderId).eq('stage',2).eq('courier_telegram_id',chatId).is('courier_on_route_at',null).select('id').maybeSingle();
+    if (!routed) return bot.answerCallbackQuery(q.id,{text:'Holat o‘zgarmadi'});
 
     bot.answerCallbackQuery(q.id, { text: '🚗 Yo\'lga chiqdingiz' });
     try {
@@ -431,7 +401,7 @@ const initKuryerBot = (app) => {
     }
     const { data: order } = await supabase
       .from('orders').select('*').eq('id', orderId).single();
-    if (!order || order.courier_telegram_id !== chatId) {
+    if (!order || order.stage !== 2 || String(order.courier_telegram_id) !== String(chatId)) {
       bot.answerCallbackQuery(q.id, { text: 'Bu sizning buyurtmangiz emas' });
       return;
     }
@@ -462,9 +432,9 @@ const initKuryerBot = (app) => {
   async function confirmDelivery(chatId, sess, location) {
     const orderId = sess.confirmingOrderId;
     const { data: order } = await supabase
-      .from('orders').select('*, users(telegram_id, name)').eq('id', orderId).single();
+      .from('orders').select('*, users!user_id(telegram_id, name)').eq('id', orderId).single();
 
-    if (!order || order.courier_telegram_id !== chatId) {
+    if (!order || order.stage !== 2 || String(order.courier_telegram_id) !== String(chatId)) {
       bot.sendMessage(chatId, '⚠️ Buyurtma topilmadi');
       sess.confirmingOrderId = null;
       return;
@@ -476,7 +446,7 @@ const initKuryerBot = (app) => {
       bot.sendMessage(chatId,
         `⚠️ <b>Manzilga juda uzoqsiz!</b>\n\n` +
         `Sizning joylashuvingiz mijoz manzilidan <b>${dist} metr</b> uzoq.\n` +
-        `Yaqinroq boring (200 metr ichida) va qaytadan urinib ko'ring.\n\n` +
+        `Yaqinroq boring (300 metr ichida) va qaytadan urinib ko'ring.\n\n` +
         `Agar mijoz manzili noto'g'ri ko'rsatilgan bo'lsa, super-admin bilan bog'laning.`,
         { parse_mode: 'HTML' }
       );
@@ -508,9 +478,9 @@ const initKuryerBot = (app) => {
   async function verifyDeliveryCode(chatId, sess, code) {
     const orderId = sess.awaitingCodeForOrder;
     const { data: order } = await supabase
-      .from('orders').select('*, restaurants(name, emoji), users(telegram_id, name)').eq('id', orderId).single();
+      .from('orders').select('*, restaurants(name, emoji), users!user_id(telegram_id, name)').eq('id', orderId).single();
 
-    if (!order || order.courier_telegram_id !== chatId) {
+    if (!order || order.stage !== 2 || String(order.courier_telegram_id) !== String(chatId)) {
       bot.sendMessage(chatId, '⚠️ Buyurtma topilmadi');
       sess.awaitingCodeForOrder = null;
       return;
@@ -526,12 +496,14 @@ const initKuryerBot = (app) => {
     }
 
     // Hammasi to'g'ri — yetkazildi!
-    await supabase.from('orders').update({
+    const {data: delivered} = await supabase.from('orders').update({
       stage: 3,
       status: 'Yetkazildi',
       delivered_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
-    }).eq('id', orderId);
+    }).eq('id', orderId).eq('stage',2).eq('courier_telegram_id',chatId)
+      .not('courier_on_route_at','is',null).eq('delivery_code',code).select('id').maybeSingle();
+    if (!delivered) return bot.sendMessage(chatId, 'Tasdiq saqlanmadi. Faol buyurtmalarni tekshiring.');
 
     sess.awaitingCodeForOrder = null;
 
@@ -598,7 +570,7 @@ async function broadcastToCouriers(app, order) {
 
   // Mijozga kodni yuboramiz
   const { data: orderFull } = await supabase
-    .from('orders').select('*, users(telegram_id)').eq('id', order.id).single();
+    .from('orders').select('*, users!user_id(telegram_id)').eq('id', order.id).single();
   if (orderFull?.users?.telegram_id) {
     await sendToMijoz(app, orderFull.users.telegram_id,
       `🔑 <b>Yetkazib berish kodingiz: ${deliveryCode}</b>\n\n` +

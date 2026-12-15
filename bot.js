@@ -155,6 +155,7 @@ const initBot = (app) => {
 
   // /start
   bot.onText(/\/start/, async (msg) => {
+    if (msg.chat.type !== 'private') return;
     const chatId = msg.chat.id;
     const sess = getSession(chatId);
 
@@ -185,18 +186,22 @@ const initBot = (app) => {
 
   // Restoranlar ro'yxati
   bot.on('message', async (msg) => {
+    if (msg.chat.type !== 'private') return;
     const chatId = msg.chat.id;
     const text = msg.text;
     const sess = getSession(chatId);
 
     // Kontakt ulashilganda — ro'yxatdan o'tkazish
     if (msg.contact) {
+      if (msg.contact.user_id !== msg.from.id) return bot.sendMessage(chatId, 'Faqat o‘z raqamingizni ulashing.');
       const phone = normPhone(msg.contact.phone_number);
       const name = msg.from.first_name || 'Telegram foydalanuvchi';
       let user;
 
       const { data: byPhone } = await supabase.from('users').select('*').eq('phone', phone).single();
       if (byPhone) {
+        if (byPhone.telegram_id && String(byPhone.telegram_id) !== String(chatId))
+          return bot.sendMessage(chatId, 'Raqam boshqa hisobga bog‘langan.');
         await supabase.from('users').update({ telegram_id: chatId }).eq('id', byPhone.id);
         user = byPhone;
       } else {
