@@ -52,7 +52,6 @@ const initBot = (app) => {
     bot.sendMessage(chatId, text, {
       reply_markup: {
         keyboard: [
-          [{ text: 'Menyuni ochish', web_app: webApp }],
           [{ text: '🍽️ Restoranlar' }, { text: '📦 Buyurtmalarim' }],
           [{ text: '📍 Manzilim', request_location: true }, { text: '👤 Profil' }]
         ],
@@ -174,6 +173,9 @@ const initBot = (app) => {
       sess.userId = user.id;
       sess.userName = user.name;
       mainMenu(chatId, `Assalomu alaykum, ${user.name || ''}! 🍽️\nDasturxon — Shahrisabz yetkazib berish xizmati`);
+      await bot.sendMessage(chatId, 'Bugun nima yeymiz?', {
+        reply_markup: {inline_keyboard: [[{text:'Menyuni ochish', web_app:webApp}]]}
+      }).catch(()=>console.error('Mini App launch button failed'));
       return;
     }
 
