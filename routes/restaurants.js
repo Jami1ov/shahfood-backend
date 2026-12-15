@@ -47,14 +47,16 @@ const uploadImage = async (base64Data, prefix = 'item') => {
 router.get('/', async (req, res) => {
   const { lat, lon, category, sort = 'distance', q } = req.query;
 
-  let query = supabase.from('restaurants').select('*');
+  let query = supabase.from('restaurants').select('*,menu_items(count)')
+    .eq('menu_items.is_available', true);
   if (q) query = query.ilike('name', `%${q}%`);
 
   const { data: restaurants, error } = await query;
   if (error) return res.status(500).json({ error: error.message });
 
-  let result = restaurants.map(r => ({
+  let result = restaurants.map(({menu_items, ...r}) => ({
     ...r,
+    has_menu: menu_items?.[0]?.count > 0,
     dist: lat && lon ? haversine(+lat, +lon, r.lat, r.lon) : null,
     estimated_minutes: lat && lon
       ? Math.round(10 + haversine(+lat, +lon, r.lat, r.lon) * 8)

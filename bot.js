@@ -263,8 +263,11 @@ const initBot = (app) => {
     }
 
     if (text === '🍽️ Restoranlar' || text === '/restaurants') {
-      const { data: restaurants } = await supabase
-        .from('restaurants').select('*').eq('is_open', true);
+      const { data: restaurants, error } = await supabase
+        .from('restaurants').select('*,menu_items!inner(id)')
+        .eq('menu_items.is_available', true).eq('is_open', true);
+      if (error) return bot.sendMessage(chatId, 'Restoranlar yuklanmadi. Qayta urinib ko‘ring.');
+      if (!restaurants.length) return bot.sendMessage(chatId, 'Hozir buyurtma qabul qiladigan restoran yo‘q.');
 
       let rList = restaurants || [];
       if (sess.userLat && sess.userLon) {
