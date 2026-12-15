@@ -391,7 +391,7 @@ const initBot = (app) => {
       sess.step = 'start';
 
       bot.sendMessage(chatId,
-        `🎉 <b>Buyurtma #${order.id} qabul qilindi!</b>\n\nTaxminiy vaqt: ~30 daqiqa\nKuzatish uchun saytga o'ting: ${process.env.FRONTEND_URL || 'shahfood.uz'}`,
+        `🎉 <b>Buyurtma #${order.id} qabul qilindi!</b>\n\nTaxminiy vaqt: ~30 daqiqa\nKuzatish uchun saytga o'ting: ${process.env.FRONTEND_URL || 'https://jami1ov.github.io/shahfood-frontend/'}`,
         { parse_mode: 'HTML' }
       );
       mainMenu(chatId, '✅ Buyurtmangiz restoranga yuborildi!');
