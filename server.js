@@ -89,9 +89,6 @@ if (process.env.RENDER_EXTERNAL_URL) {
   const register = require('./telegram_webhook');
   register(app, 'customer', app.get('bot'), process.env.TELEGRAM_BOT_TOKEN);
   register(app, 'courier', app.get('kuryerBot'), process.env.KURYER_BOT_TOKEN);
-  const publish = require('./publish_avatar');
-  publish('Dasturxon', process.env.TELEGRAM_BOT_TOKEN, 'dasturxon_app_bot');
-  publish('Kuryer', process.env.KURYER_BOT_TOKEN, 'dasturxon_kuryer_bot');
 }
 
 app.use((req, res) => res.status(404).json({ error: 'Yo\'l topilmadi' }));
