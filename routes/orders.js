@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const {randomInt} = require('node:crypto');
 const supabase = require('../config/supabase');
 const { auth, adminOnly } = require('../middleware/auth');
 
@@ -100,8 +101,9 @@ router.get('/:id(\\d+)', auth, async (req, res) => {
     .select('*, restaurants(name, emoji, bg_gradient)')
     .eq('id', req.params.id)
     .single();
-  if (error || (data.user_id !== req.user.id && req.user.role !== 'admin'))
+  if (error || !data || (data.user_id !== req.user.id && req.user.role !== 'admin'))
     return res.status(404).json({ error: 'Topilmadi' });
+  if (data.user_id !== req.user.id || data.stage !== 2) delete data.delivery_code;
   res.json(data);
 });
 
@@ -122,7 +124,8 @@ router.patch('/:id(\\d+)/stage', auth, async (req, res) => {
 
   const newStage = stage;
   const {data: order, error} = await supabase.from('orders')
-    .update({stage, status: STAGE_LABELS[stage], updated_at: new Date()})
+    .update({stage, status: STAGE_LABELS[stage], updated_at: new Date(),
+      ...(stage===2 ? {delivery_code:String(randomInt(1000,10000))} : {})})
     .eq('id', req.params.id).eq('restaurant_id', current.restaurant_id).eq('stage', stage - 1)
     .select('*, users!user_id(name, telegram_id), restaurants(name, emoji)').maybeSingle();
   if (error) return res.status(500).json({error: 'Holat saqlanmadi'});
@@ -142,17 +145,19 @@ router.patch('/:id(\\d+)/stage', auth, async (req, res) => {
   }
 
   // Stage 2 ga o'tdi — barcha bo'sh kuryerlarga e'lon
+  let notified = 0;
   if (newStage === 2) {
     try {
       const { broadcastToCouriers } = require('../kuryer_bot');
       const result = await broadcastToCouriers(req.app, order);
+      notified = result?.sent || 0;
       console.log(`📣 Kuryerlarga e'lon: ${result?.sent || 0} ta yuborildi`);
     } catch (e) {
       console.error('Kuryer e\'loni xato:', e.message);
     }
   }
 
-  res.json({id: order.id, stage, status: order.status});
+  res.json({id: order.id, stage, status: order.status, notified});
 });
 
 router.get('/courier/mine', auth, async (req, res) => {

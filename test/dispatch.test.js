@@ -26,6 +26,8 @@ function from(table) {
       return this.eq("id",id);
     },
     limit(){return this},
+    gte(key,value){filters.push(row=>new Date(row[key])>=new Date(value));return this},
+    order(){return this},
     not(key,op,value){filters.push(row=>row[key]!==value);return this},
     select(){return this},
     update(fields){changes=fields;return this},
@@ -81,6 +83,8 @@ test('only the right owner can advance an order and each step runs once',async t
 
 test('courier permissions, availability and simultaneous pickup',async ()=>{
   db.orders[0].stage=2;
+  db.orders[0].delivery_code='1234';
+  db.orders[0].updated_at=new Date(0);
   require('../kuryer_bot').initKuryerBot(app);
   const bot=app.get('kuryerBot');
   const msg=id=>({chat:{id,type:'private'}});
@@ -127,8 +131,18 @@ test('order, kitchen, dispatch, location, customer code and review',async t=>{
     subtotal:22000,total:29000,delivery_fee:7000,address:'Test',lat:39,lon:67});
   const row=db.orders.find(x=>x.id===id);
   row.restaurants=db.restaurants[0];
+  db.users[1].is_available=false;
+  db.users[2].is_available=false;
   for(const stage of [1,2]) await request(4,id+'/stage',{stage});
-  assert.ok(bot.messages.some(m=>m.id===2 && m.text.includes('Yangi buyurtma')));
+  const code=row.delivery_code;
+  assert.match(code,/^\d{4}$/);
+  assert.ok(!bot.messages.some(m=>m.text.includes('Yangi buyurtma #'+id)));
+  await bot.listeners('message')[0]({chat,text:"🟢 Bo'shman"});
+  const offer=bot.messages.at(-1);
+  assert.equal(offer.id,2);
+  assert.ok(offer.text.includes('Yangi buyurtma #'+id));
+  assert.ok(!offer.text.includes('Test'));
+  assert.equal(row.delivery_code,code);
   assert.ok(customer.messages.some(m=>m.id===1 && m.text.includes(row.delivery_code)));
   for(const action of ['take','route','deliver']) await bot.listeners('callback_query')[0]({
     from:{id:2},message:{chat},data:action+'_'+id

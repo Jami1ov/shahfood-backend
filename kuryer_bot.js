@@ -46,6 +46,7 @@ const initKuryerBot = (app) => {
       reply_markup: {
         keyboard: [
           [{ text: "🟢 Bo'shman" }, { text: '🔴 Bandman' }],
+          [{ text: '📋 Tayyor buyurtmalar' }],
           [{ text: '📦 Faol buyurtmalarim' }, { text: '👤 Profil' }],
           [{ text: '📊 Bugungi statistikam' }]
         ],
@@ -121,7 +122,15 @@ const initKuryerBot = (app) => {
         .select('is_available').maybeSingle();
       if (error || data?.is_available !== newAvail)
         return bot.sendMessage(chatId, 'Holat saqlanmadi. Qayta urinib ko‘ring.');
-      return mainMenu(chatId, 'Holat saqlandi.', data.is_available);
+      await mainMenu(chatId, 'Holat saqlandi.', data.is_available);
+      if (newAvail) await showWaiting(bot,chatId);
+      return;
+    }
+
+    if (text === '📋 Tayyor buyurtmalar' || text === '/ready') {
+      const {data} = await supabase.from('users').select('is_available').eq('id',sess.userId).single();
+      if (!data?.is_available) return bot.sendMessage(chatId,"Avval 🟢 Bo'shman tugmasini bosing.");
+      return showWaiting(bot,chatId,true);
     }
 
     // Faol buyurtmalarim
@@ -299,7 +308,7 @@ const initKuryerBot = (app) => {
       return;
     }
 
-    if (order.stage !== 2) {
+    if (order.stage !== 2 || !order.delivery_code) {
       bot.answerCallbackQuery(q.id, { text: 'Bu buyurtma hozir kuryer kutmayapti' });
       return;
     }
@@ -548,7 +557,23 @@ async function sendToMijoz(app, chatId, text) {
 }
 
 // ── Tashqi modullardan chaqirish uchun: barcha bo'sh kuryerlarga e'lon ──
+async function showWaiting(bot,chatId,manual=false) {
+  // Do not offer abandoned orders from previous shifts.
+  const since = new Date(Date.now()-2*60*60*1000).toISOString();
+  const {data,error} = await supabase.from('orders')
+    .select('id,total,delivery_fee,restaurants(name,emoji,address)')
+    .eq('stage',2).is('courier_telegram_id',null).not('delivery_code','is',null)
+    .gte('updated_at',since).order('updated_at',{ascending:true}).limit(5);
+  if (error) return bot.sendMessage(chatId,'Ro‘yxat yuklanmadi. Qayta urinib ko‘ring.');
+  if (manual && !data.length) return bot.sendMessage(chatId,'Hozircha kuryer kutayotgan yangi buyurtma yo‘q.');
+  for (const order of data) await offer(bot,order,order.restaurants,[{telegram_id:chatId}]);
+}
+
 async function broadcastToCouriers(app, order) {
+  if (order.users?.telegram_id) {
+    await sendToMijoz(app,order.users.telegram_id,
+      `🔑 <b>Buyurtma #${order.id} kodi: ${order.delivery_code}</b>\nKodni faqat taomni olganingizdan keyin kuryerga ayting.`);
+  }
   const bot = app?.get?.('kuryerBot');
   if (!bot) {
     console.log('⚠️  Kuryer bot ulanmagan');
@@ -566,44 +591,33 @@ async function broadcastToCouriers(app, order) {
     return { sent: 0 };
   }
 
-  // 4 xonali tasdiqlash kodi
-  const deliveryCode = String(Math.floor(1000 + Math.random() * 9000));
-  await supabase.from('orders').update({ delivery_code: deliveryCode }).eq('id', order.id);
-
-  // Mijozga kodni yuboramiz
-  const { data: orderFull } = await supabase
-    .from('orders').select('*, users!user_id(telegram_id)').eq('id', order.id).single();
-  if (orderFull?.users?.telegram_id) {
-    await sendToMijoz(app, orderFull.users.telegram_id,
-      `🔑 <b>Yetkazib berish kodingiz: ${deliveryCode}</b>\n\n` +
-      `Kuryer yetkazganda undan shu kodni so'raydi. Hech kimga aytmang!`
-    );
-  }
-
   const { data: resto } = await supabase
     .from('restaurants').select('name, emoji, address').eq('id', order.restaurant_id).single();
+  return offer(bot,order,resto,couriers);
+}
 
+async function offer(bot,order,resto,couriers) {
   const text =
-    `🛵 <b>Yangi buyurtma!</b>\n\n` +
-    `${resto?.emoji || '🍽️'} <b>${resto?.name || 'Restoran'}</b>\n` +
+    `🛵 Yangi buyurtma #${order.id}\n\n` +
+    `${resto?.emoji || '🍽️'} ${resto?.name || 'Restoran'}\n` +
     `📍 Olib ketish: ${resto?.address || '—'}\n` +
-    `📍 Yetkazish: ${order.address}\n` +
     `💰 Buyurtma: ${(order.total || 0).toLocaleString('uz-UZ')} so'm\n` +
     `🚗 Yetkazma haqi: ${(order.delivery_fee || 0).toLocaleString('uz-UZ')} so'm\n\n` +
     `Birinchi olganga biriktiriladi! 👇`;
 
   // Saqlash uchun joy — yangilash uchun keyin kerak
   global._kuryerBroadcasts = global._kuryerBroadcasts || {};
-  global._kuryerBroadcasts[order.id] = [];
+  const list = global._kuryerBroadcasts[order.id] ||= [];
 
   let sent = 0;
   for (const c of couriers) {
     try {
       const sentMsg = await bot.sendMessage(c.telegram_id, text, {
-        parse_mode: 'HTML',
         reply_markup: { inline_keyboard: [[{ text: '✋ Men olaman', callback_data: `take_${order.id}` }]] }
       });
-      global._kuryerBroadcasts[order.id].push({ chatId: c.telegram_id, messageId: sentMsg.message_id });
+      const prior=list.find(entry=>entry.chatId===c.telegram_id);
+      if (prior) prior.messageId=sentMsg.message_id;
+      else list.push({ chatId: c.telegram_id, messageId: sentMsg.message_id });
       sent++;
     } catch (e) {
       console.error(`Kuryer ${c.telegram_id} ga yuborib bo'lmadi:`, e.message);
