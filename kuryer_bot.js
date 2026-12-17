@@ -40,11 +40,12 @@ const initKuryerBot = (app) => {
 
   // ── Asosiy menyu ──
   const mainMenu = (chatId, text, availability) => {
-    const isAvail = availability !== undefined ? availability : false;
-    bot.sendMessage(chatId, text, {
+    const status = availability == null ? 'Holat aniqlanmadi' :
+      availability ? "🟢 Bo'sh. Yangi buyurtmalar keladi." : '🔴 Band. Yangi buyurtmalar kelmaydi.';
+    return bot.sendMessage(chatId, text + '\nHolat: ' + status, {
       reply_markup: {
         keyboard: [
-          [{ text: isAvail ? '🟢 Bo\'shman (ish qabul qilaman)' : '🔴 Bandman (ish qabul qilmayman)' }],
+          [{ text: "🟢 Bo'shman" }, { text: '🔴 Bandman' }],
           [{ text: '📦 Faol buyurtmalarim' }, { text: '👤 Profil' }],
           [{ text: '📊 Bugungi statistikam' }]
         ],
@@ -71,10 +72,12 @@ const initKuryerBot = (app) => {
   });
 
   async function verifiedCourier(chatId, sess) {
-    if (!sess.userId) return false;
-    const {data} = await supabase.from('users').select('role')
-      .eq('id', sess.userId).eq('telegram_id', chatId).maybeSingle();
-    return data?.role === 'courier';
+    const {data} = await supabase.from('users').select('id,role')
+      .eq('telegram_id', chatId).maybeSingle();
+    if (data?.role !== 'courier' || (sess.userId && sess.userId !== data.id)) return false;
+    sess.userId = data.id;
+    sess.role = data.role;
+    return true;
   }
 
   bot.on('message', async (msg) => {
@@ -112,15 +115,13 @@ const initKuryerBot = (app) => {
 
     // Bo'shman/Bandman almashtirish
     if (text.startsWith('🟢 Bo\'shman') || text.startsWith('🔴 Bandman')) {
-      const newAvail = text.startsWith('🔴');
-      await supabase.from('users').update({ is_available: newAvail }).eq('id', sess.userId);
-      mainMenu(chatId,
-        newAvail
-          ? '✅ Endi yangi buyurtmalar sizga e\'lon qilinadi.\n\nTayyor turing — buyurtma kelganda xabar beraman 🛵'
-          : '🔴 Yangi buyurtmalar yuborilmaydi.',
-        newAvail
-      );
-      return;
+      const newAvail = text.startsWith('🟢');
+      const {data,error} = await supabase.from('users').update({is_available:newAvail})
+        .eq('id', sess.userId).eq('role','courier').eq('telegram_id',chatId)
+        .select('is_available').maybeSingle();
+      if (error || data?.is_available !== newAvail)
+        return bot.sendMessage(chatId, 'Holat saqlanmadi. Qayta urinib ko‘ring.');
+      return mainMenu(chatId, 'Holat saqlandi.', data.is_available);
     }
 
     // Faol buyurtmalarim
@@ -513,7 +514,8 @@ const initKuryerBot = (app) => {
       `Yangi buyurtma kelganda yana xabar beraman.`,
       { parse_mode: 'HTML' }
     );
-    mainMenu(chatId, 'Asosiy menyu 👇', true);
+    const {data: courier} = await supabase.from('users').select('is_available').eq('id',sess.userId).single();
+    mainMenu(chatId, 'Asosiy menyu 👇', courier?.is_available);
 
     // Mijozga xabar — bahalash so'raymiz
     if (order.users?.telegram_id) {

@@ -89,11 +89,15 @@ test('courier permissions, availability and simultaneous pickup',async ()=>{
   await claim(1);
   assert.equal(db.orders[0].courier_telegram_id,null);
   const toggle=text=>bot.listeners('message')[0]({...msg(2),text});
-  await toggle("🟢 Bo'shman");
+  await toggle('🔴 Bandman (ish qabul qilmayman)');
+  await toggle('🔴 Bandman');
+  assert.match(bot.messages.at(-1).text,/Band.*kelmaydi/);
   assert.equal(db.users[1].is_available,false);
   await claim(2);
   assert.equal(db.orders[0].courier_telegram_id,null);
-  await toggle('🔴 Bandman');
+  await toggle("🟢 Bo'shman (ish qabul qilaman)");
+  await toggle("🟢 Bo'shman");
+  assert.match(bot.messages.at(-1).text,/Bo'sh.*keladi/);
   assert.equal(db.users[1].is_available,true);
   await Promise.all([claim(2),claim(3)]);
   assert.equal(bot.answers.filter(x=>x.includes('Sizga biriktirildi')).length,1);
